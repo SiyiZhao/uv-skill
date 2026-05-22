@@ -12,19 +12,13 @@ description: >
 
 ### Step 1：扫描所有 import
 
-运行以下 Python 代码扫描项目（Claude 执行时临时写入并运行）：
+运行以下 Python 代码扫描项目（临时写入并运行）：
 
 ```python
-import ast, json, sys
+import ast, sys
 from pathlib import Path
 
 STDLIB = sys.stdlib_module_names
-IMPORT_TO_PYPI = {
-    "cv2": "opencv-python", "PIL": "Pillow", "sklearn": "scikit-learn",
-    "bs4": "beautifulsoup4", "yaml": "PyYAML", "dotenv": "python-dotenv",
-    "dateutil": "python-dateutil", "attr": "attrs", "serial": "pyserial",
-    "jwt": "PyJWT", "Crypto": "pycryptodome",
-}
 SKIP = {".venv", "venv", "__pycache__", ".git", "dist", "build"}
 DEV_DIRS = {"tests", "test", "scripts", "benchmarks"}
 
@@ -47,8 +41,7 @@ for f in Path(".").rglob("*.py"):
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level: names = [top(node.module)]
         for n in names:
             if n in STDLIB or n.startswith("_"): continue
-            pkg = IMPORT_TO_PYPI.get(n, n)
-            e = pkgs.setdefault(pkg, {"files": [], "opt": [], "dev": []})
+            e = pkgs.setdefault(n, {"files": [], "opt": [], "dev": []})
             key = "opt" if optional else ("dev" if dev else "files")
             if str(f) not in e[key]: e[key].append(str(f))
 
@@ -58,7 +51,11 @@ for pkg, d in sorted(pkgs.items()):
     print(f"{pkg:<30} {tag:<12} {', '.join(src)}")
 ```
 
-对每个包分析代码上下文，判断是否需要版本约束（如 `torch.compile` → `>=2.0`，`np.typing` → `>=1.20`）。
+### Step 1.5：import 名 → PyPI 包名映射
+
+扫描输出的是 Python import 名，部分与 PyPI 发布名不一致。对照 [import-map.md](import-map.md) 修正，不在表中的用 `uv add <import名>` 尝试，失败则搜索确认。
+
+默认不锁版本（`uv add <pkg>`）。仅在能确定的情况下标注版本约束（如代码中明确用了 `torch.compile` → `>=2.0`）。不确定的，可尝试用 `uv run python -c "import <pkg>; <pkg>.<API>()"` 运行相关 API，若报错信息中包含版本要求则据此标注；仍无法确定的用 ⏳ 标记，留给人类判断。
 
 ### Step 2：对照 pyproject.toml
 
@@ -89,56 +86,10 @@ dependencies = []
 
 ### Step 5：初始化 uv 环境
 
-**询问 Python 版本：**
-
-```bash
-uv python list 2>/dev/null | head -8
-```
-
-推荐 3.12（LTS）或 3.13（最新）。
-
-**询问 .venv 位置：**
-
-```
-.venv 可能较大，建议不放在 $HOME 下，用软链接指向 scratch。
-默认路径：/scratch/$USER/venvs/<项目名>
-直接放项目里：输入 local
-```
-
-**执行：**
-
-```bash
-PROJECT=$(basename "$PWD")
-PYTHON=<选择的版本>
-VENV_BASE=<选择的路径>
-
-grep -q '^\[project\]' pyproject.toml 2>/dev/null || uv init --bare --python "$PYTHON"
-
-if [ "$VENV_BASE" != "local" ]; then
-  mkdir -p "$VENV_BASE"
-  uv venv "$VENV_BASE/.venv" --python "$PYTHON"
-  ln -sfn "$VENV_BASE/.venv" .venv
-else
-  uv venv --python "$PYTHON"
-fi
-
-grep -q '^\.venv' .gitignore 2>/dev/null || echo ".venv" >> .gitignore
-uv sync
-```
-
-**输出摘要：**
-
-```
-✅ 完成
-Python : 3.12
-.venv  : /scratch/$USER/venvs/<项目>/.venv（软链接）
-包数量 : N 个
-
-常用命令：
-  uv run python script.py
-  uv add <pkg>
-  uv sync
-```
+1. 询问 Python 版本（`uv python list`，推荐 3.12 或 3.13）
+2. 询问 .venv 位置（默认放项目里；若需放外部路径，用软链接指回）
+3. 若无 `[project]` 则 `uv init --bare`，然后 `uv venv` + `uv sync`
+4. 确保 `.venv` 在 `.gitignore` 中
 
 ---
 
